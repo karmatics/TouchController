@@ -170,14 +170,11 @@ class TouchController {
     }
 
     sendDragStart() {
-      if (this.dataChannel && this.dataChannel.readyState === 'open') {
-        this.dataChannel.send(JSON.stringify({
+        this._sendPayload({
           type: 'dragStart',
           mode: this.currentMode
-        }));
+        });
       }
-    }
-
     sendDrag(dx, dy) {
       if (this.dataChannel && (this.dataChannel.open || this.dataChannel.readyState === 'open')) {
         this.dataChannel.send(JSON.stringify({
@@ -215,135 +212,136 @@ class TouchController {
         this.statusText.textContent = 'Drag surface ready.';
       }
     }
+
     _startWirelessClient(roomCode, statusLabel) {
-      this.roomCode = roomCode;
-      statusLabel.textContent = 'Connecting via PeerJS broker...';
-      statusLabel.style.color = '#38bdf8';
-      this._log(`Starting PeerJS client for room [${roomCode}]`);
+          this.roomCode = roomCode;
+          statusLabel.textContent = 'Connecting via PeerJS broker...';
+          statusLabel.style.color = '#38bdf8';
+          this._log(`Starting PeerJS client for room [${roomCode}]`);
 
-      this._cleanupConnection();
-      this._updateButtonState(true);
+          this._cleanupConnection();
+          this._updateButtonState(true);
 
-      // Load PeerJS dynamically from CDN
-      const loadPeerJS = async () => {
-        if (typeof globalThis.Peer !== 'undefined') return globalThis.Peer;
-        return new Promise((resolve, reject) => {
-          const s = document.createElement('script');
-          s.src = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
-          s.onload = () => resolve(globalThis.Peer);
-          s.onerror = () => {
-            const s2 = document.createElement('script');
-            s2.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
-            s2.onload = () => resolve(globalThis.Peer);
-            s2.onerror = reject;
-            document.head.appendChild(s2);
+          const loadPeerJS = async () => {
+            if (typeof globalThis.Peer !== 'undefined') return globalThis.Peer;
+            return new Promise((resolve, reject) => {
+              const s = document.createElement('script');
+              s.src = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+              s.onload = () => resolve(globalThis.Peer);
+              s.onerror = () => {
+                const s2 = document.createElement('script');
+                s2.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+                s2.onload = () => resolve(globalThis.Peer);
+                s2.onerror = reject;
+                document.head.appendChild(s2);
+              };
+              document.head.appendChild(s);
+            });
           };
-          document.head.appendChild(s);
-        });
-      };
 
-      loadPeerJS().then((PeerClass) => {
-        const peer = new PeerClass({
-          debug: 1,
-          config: {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' }
-            ]
-          }
-        });
-        this.peerConnection = peer;
+          loadPeerJS().then((PeerClass) => {
+            const peer = new PeerClass({
+              debug: 1,
+              config: {
+                iceServers: [
+                  { urls: 'stun:stun.l.google.com:19302' },
+                  { urls: 'stun:stun1.l.google.com:19302' }
+                ]
+              }
+            });
+            this.peerConnection = peer;
 
-        peer.on('open', (clientId) => {
-          this._log(`Mobile client peer opened with ID: ${clientId}`);
-          statusLabel.textContent = 'Calling workstation...';
-          statusLabel.style.color = '#f59e0b';
+            peer.on('open', (clientId) => {
+              this._log(`Mobile client peer opened with ID: ${clientId}`);
+              statusLabel.textContent = 'Calling workstation...';
+              statusLabel.style.color = '#f59e0b';
 
-          const targetHostId = roomCode.startsWith('cad_') ? roomCode : `cad_${roomCode}`;
-          this._log(`Initiating DataChannel connection to [${targetHostId}]`);
-          const conn = peer.connect(targetHostId, { reliable: true });
+              const targetHostId = roomCode.startsWith('cad_') ? roomCode : `cad_${roomCode}`;
+              this._log(`Initiating DataChannel connection to [${targetHostId}]`);
+              const conn = peer.connect(targetHostId, { reliable: true });
 
-          conn.on('open', () => {
-            this._log('DataChannel opened successfully to host!');
-            this.dataChannel = conn;
-            this.isVerified = true;
-
-            statusLabel.textContent = 'Connected';
-            statusLabel.style.color = '#10b981';
-
-            const welcomeStatus = document.getElementById('p2p-welcome-pairing-status');
-            if (welcomeStatus) {
-              welcomeStatus.textContent = '✓ Workstation Paired!';
-              welcomeStatus.style.color = '#10b981';
-            }
-
-            // Hide connection panel automatically on successful pairing
-            this.setPanelExpanded(false);
-
-            // Notify host that mobile is online
-            conn.send(JSON.stringify({ type: 'h-pong' }));
-            this._startHeartbeat(conn, statusLabel);
-          });
-
-          conn.on('data', (raw) => {
-            try {
-              const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
-              this.lastHeartbeatTime = Date.now();
-
-              if (payload.type === 'configure' && payload.config) {
-                this._applyAppConfiguration(payload.config);
-              } else if (payload.type === 'h-verified') {
+              conn.on('open', () => {
+                this._log('DataChannel opened successfully to host!');
+                this.dataChannel = conn;
                 this.isVerified = true;
+                this.lastHeartbeatTime = Date.now();
+
                 statusLabel.textContent = 'Connected';
                 statusLabel.style.color = '#10b981';
+
+                const welcomeStatus = document.getElementById('p2p-welcome-pairing-status');
+                if (welcomeStatus) {
+                  welcomeStatus.textContent = '✓ Workstation Paired!';
+                  welcomeStatus.style.color = '#10b981';
+                }
+
+                this.setPanelExpanded(false);
+
+                this._sendPayload({ type: 'h-pong' });
+                this._startHeartbeat(conn, statusLabel);
+              });
+
+              conn.on('data', (raw) => {
+                try {
+                  const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                  this.lastHeartbeatTime = Date.now();
+
+                  if (payload.type === 'configure' && payload.config) {
+                    this._applyAppConfiguration(payload.config);
+                  } else if (payload.type === 'h-verified') {
+                    this.isVerified = true;
+                    statusLabel.textContent = 'Connected';
+                    statusLabel.style.color = '#10b981';
+                  } else if (payload.type === 'ping') {
+                    this._sendPayload({ type: 'pong' });
+                  }
+                } catch (err) {
+                  console.error('[TouchController] Incoming parse error:', err);
+                }
+              });
+
+              conn.on('close', () => {
+                this._log('DataChannel closed by host.');
+                statusLabel.textContent = 'Disconnected. Retrying...';
+                statusLabel.style.color = '#f59e0b';
+                this._cleanupConnection();
+                setTimeout(() => {
+                  this._startWirelessClient(roomCode, statusLabel);
+                }, 2000);
+              });
+
+              conn.on('error', (err) => {
+                this._log(`Connection error: ${err.message || err}`);
+                statusLabel.textContent = 'Connection error. Retrying...';
+                statusLabel.style.color = '#ef4444';
+                setTimeout(() => {
+                  this._startWirelessClient(roomCode, statusLabel);
+                }, 2500);
+              });
+            });
+
+            peer.on('error', (err) => {
+              this._log(`PeerJS client error: ${err.type}`);
+              if (err.type === 'peer-unavailable') {
+                statusLabel.textContent = `Host not found (Room ${roomCode}). Waiting...`;
+                statusLabel.style.color = '#f59e0b';
+                setTimeout(() => {
+                  if (!this.isVerified) {
+                    this._startWirelessClient(roomCode, statusLabel);
+                  }
+                }, 3000);
+              } else {
+                statusLabel.textContent = `Error: ${err.type}`;
+                statusLabel.style.color = '#ef4444';
               }
-            } catch (err) {
-              console.error('[TouchController] Incoming parse error:', err);
-            }
-          });
+            });
 
-          conn.on('close', () => {
-            this._log('DataChannel closed by host.');
-            statusLabel.textContent = 'Disconnected. Retrying...';
-            statusLabel.style.color = '#f59e0b';
-            this._cleanupConnection();
-            setTimeout(() => {
-              this._startWirelessClient(roomCode, statusLabel);
-            }, 2000);
-          });
-
-          conn.on('error', (err) => {
-            this._log(`Connection error: ${err.message || err}`);
-            statusLabel.textContent = 'Connection error. Retrying...';
+          }).catch((err) => {
+            this._log(`Failed to load PeerJS: ${err.message}`);
+            statusLabel.textContent = 'CDN Failed. Check connection.';
             statusLabel.style.color = '#ef4444';
-            setTimeout(() => {
-              this._startWirelessClient(roomCode, statusLabel);
-            }, 2500);
           });
-        });
-
-        peer.on('error', (err) => {
-          this._log(`PeerJS client error: ${err.type}`);
-          if (err.type === 'peer-unavailable') {
-            statusLabel.textContent = `Host not found (Room ${roomCode}). Waiting...`;
-            statusLabel.style.color = '#f59e0b';
-            setTimeout(() => {
-              if (!this.isVerified) {
-                this._startWirelessClient(roomCode, statusLabel);
-              }
-            }, 3000);
-          } else {
-            statusLabel.textContent = `Error: ${err.type}`;
-            statusLabel.style.color = '#ef4444';
-          }
-        });
-
-      }).catch((err) => {
-        this._log(`Failed to load PeerJS: ${err.message}`);
-        statusLabel.textContent = 'CDN Failed. Check connection.';
-        statusLabel.style.color = '#ef4444';
-      });
-    }
+        }
     async _processManualOffer(offerBase64, answerTextArea, statusLabel) {
       if (this.peerConnection) return;
       statusLabel.textContent = 'Parsing manual offer...';
@@ -582,30 +580,32 @@ class TouchController {
     }
     this.isVerified = false;
   }
+
   _startHeartbeat(channel, statusLabel) {
-      if (this.heartbeatInterval) clearInterval(this.heartbeatInterval);
-      this.lastHeartbeatTime = Date.now();
+        if (this.heartbeatInterval) clearInterval(this.heartbeatInterval);
+        this.lastHeartbeatTime = Date.now();
 
-      this.heartbeatInterval = setInterval(() => {
-        if (!this.isVerified || !this.dataChannel || this.dataChannel.readyState !== 'open') {
-          clearInterval(this.heartbeatInterval);
-          return;
-        }
+        this.heartbeatInterval = setInterval(() => {
+          if (!this.isVerified || !this._isChannelOpen()) {
+            clearInterval(this.heartbeatInterval);
+            return;
+          }
 
-        const silentTime = Date.now() - this.lastHeartbeatTime;
-        if (silentTime > 7000) {
-          this._log(`Silence detected (${silentTime}ms). Reconnecting...`);
-          statusLabel.textContent = 'Lost connection. Retrying...';
-          statusLabel.style.color = '#ffa726';
-          this._cleanupConnection();
-          clearInterval(this.heartbeatInterval);
-          setTimeout(() => {
-            this._startWirelessClient(this.roomCode || '7777', statusLabel);
-          }, 1500);
-        }
-      }, 3000);
-    }
+          this._sendPayload({ type: 'ping' });
 
+          const silentTime = Date.now() - this.lastHeartbeatTime;
+          if (silentTime > 12000) {
+            this._log(`Silence detected (${silentTime}ms). Reconnecting...`);
+            statusLabel.textContent = 'Lost connection. Retrying...';
+            statusLabel.style.color = '#ffa726';
+            this._cleanupConnection();
+            clearInterval(this.heartbeatInterval);
+            setTimeout(() => {
+              this._startWirelessClient(this.roomCode || '7777', statusLabel);
+            }, 1500);
+          }
+        }, 3000);
+      }
   _updateButtonState(active) {
       if (!this.connectBtn) return;
       if (active) {
@@ -696,682 +696,657 @@ class TouchController {
     }
 
   _initUI(parentElement, statusLabel) {
-      this.rootElement = makeElement('div', { id: 'touch-app-container' });
+        this.rootElement = makeElement('div', { id: 'touch-app-container' });
 
-      // View Trackpad
-      this.trackpadView = makeElement('div', { className: 'trackpad-view', style: { display: 'none' } });
-      const svgView = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      const gridGroupView = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      gridGroupView.setAttribute('opacity', '0.07');
+        this.trackpadView = makeElement('div', { className: 'trackpad-view', style: { display: 'none' } });
+        const svgView = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const gridGroupView = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        gridGroupView.setAttribute('opacity', '0.07');
 
-      const horizontalLineV = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      horizontalLineV.setAttribute('x1', '0'); horizontalLineV.setAttribute('y1', '50%');
-      horizontalLineV.setAttribute('x2', '100%'); horizontalLineV.setAttribute('y2', '50%');
-      horizontalLineV.setAttribute('stroke', '#ffffff'); horizontalLineV.setAttribute('stroke-width', '1.5');
-      horizontalLineV.setAttribute('stroke-dasharray', '4,4');
+        const horizontalLineV = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        horizontalLineV.setAttribute('x1', '0'); horizontalLineV.setAttribute('y1', '50%');
+        horizontalLineV.setAttribute('x2', '100%'); horizontalLineV.setAttribute('y2', '50%');
+        horizontalLineV.setAttribute('stroke', '#ffffff'); horizontalLineV.setAttribute('stroke-width', '1.5');
+        horizontalLineV.setAttribute('stroke-dasharray', '4,4');
 
-      const verticalLineV = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      verticalLineV.setAttribute('x1', '50%'); verticalLineV.setAttribute('y1', '0');
-      verticalLineV.setAttribute('x2', '50%'); verticalLineV.setAttribute('y2', '100%');
-      verticalLineV.setAttribute('stroke', '#ffffff'); verticalLineV.setAttribute('stroke-width', '1.5');
-      verticalLineV.setAttribute('stroke-dasharray', '4,4');
+        const verticalLineV = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        verticalLineV.setAttribute('x1', '50%'); verticalLineV.setAttribute('y1', '0');
+        verticalLineV.setAttribute('x2', '50%'); verticalLineV.setAttribute('y2', '100%');
+        verticalLineV.setAttribute('stroke', '#ffffff'); verticalLineV.setAttribute('stroke-width', '1.5');
+        verticalLineV.setAttribute('stroke-dasharray', '4,4');
 
-      gridGroupView.appendChild(horizontalLineV);
-      gridGroupView.appendChild(verticalLineV);
-      svgView.appendChild(gridGroupView);
-      this.trackpadView.appendChild(svgView);
+        gridGroupView.appendChild(horizontalLineV);
+        gridGroupView.appendChild(verticalLineV);
+        svgView.appendChild(gridGroupView);
+        this.trackpadView.appendChild(svgView);
 
-      this.viewStatusText = makeElement('div', { className: 'status-text' }, 'VIEW: ROTATE');
-      this.trackpadView.appendChild(this.viewStatusText);
+        this.viewStatusText = makeElement('div', { className: 'status-text' }, 'VIEW: ROTATE');
+        this.trackpadView.appendChild(this.viewStatusText);
 
-      // Controls Trackpad
-      this.trackpadControls = makeElement('div', { className: 'trackpad-controls', style: { display: 'none' } });
-      const svgCtrl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      const gridGroupCtrl = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      gridGroupCtrl.setAttribute('opacity', '0.07');
+        this.trackpadControls = makeElement('div', { className: 'trackpad-controls', style: { display: 'none' } });
+        const svgCtrl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const gridGroupCtrl = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        gridGroupCtrl.setAttribute('opacity', '0.07');
 
-      const horizontalLineC = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      horizontalLineC.setAttribute('x1', '0'); horizontalLineC.setAttribute('y1', '50%');
-      horizontalLineC.setAttribute('x2', '100%'); horizontalLineC.setAttribute('y2', '50%');
-      horizontalLineC.setAttribute('stroke', '#ffffff'); horizontalLineC.setAttribute('stroke-width', '1.5');
-      horizontalLineC.setAttribute('stroke-dasharray', '4,4');
+        const horizontalLineC = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        horizontalLineC.setAttribute('x1', '0'); horizontalLineC.setAttribute('y1', '50%');
+        horizontalLineC.setAttribute('x2', '100%'); horizontalLineC.setAttribute('y2', '50%');
+        horizontalLineC.setAttribute('stroke', '#ffffff'); horizontalLineC.setAttribute('stroke-width', '1.5');
+        horizontalLineC.setAttribute('stroke-dasharray', '4,4');
 
-      const verticalLineC = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      verticalLineC.setAttribute('x1', '50%'); verticalLineC.setAttribute('y1', '0');
-      verticalLineC.setAttribute('x2', '50%'); verticalLineC.setAttribute('y2', '100%');
-      verticalLineC.setAttribute('stroke', '#ffffff'); verticalLineC.setAttribute('stroke-width', '1.5');
-      verticalLineC.setAttribute('stroke-dasharray', '4,4');
+        const verticalLineC = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        verticalLineC.setAttribute('x1', '50%'); verticalLineC.setAttribute('y1', '0');
+        verticalLineC.setAttribute('x2', '50%'); verticalLineC.setAttribute('y2', '100%');
+        verticalLineC.setAttribute('stroke', '#ffffff'); verticalLineC.setAttribute('stroke-width', '1.5');
+        verticalLineC.setAttribute('stroke-dasharray', '4,4');
 
-      gridGroupCtrl.appendChild(horizontalLineC);
-      gridGroupCtrl.appendChild(verticalLineC);
-      svgCtrl.appendChild(gridGroupCtrl);
-      this.trackpadControls.appendChild(svgCtrl);
+        gridGroupCtrl.appendChild(horizontalLineC);
+        gridGroupCtrl.appendChild(verticalLineC);
+        svgCtrl.appendChild(gridGroupCtrl);
+        this.trackpadControls.appendChild(svgCtrl);
 
-      this.ctrlStatusText = makeElement('div', { className: 'status-text' }, 'CONTROLS: COMPASS');
-      this.trackpadControls.appendChild(this.ctrlStatusText);
+        this.ctrlStatusText = makeElement('div', { className: 'status-text' }, 'CONTROLS: COMPASS');
+        this.trackpadControls.appendChild(this.ctrlStatusText);
 
-      // Connection instructions card shown while awaiting link
-      this.connectionWelcome = makeElement('div', {
-        id: 'p2p-connection-welcome-card',
-        style: {
-          position: 'absolute',
-          top: '55%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          textAlign: 'center',
-          color: '#e0e0e0',
-          fontFamily: 'sans-serif',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: '12px',
-          padding: '24px',
-          background: 'rgba(25, 25, 25, 0.95)',
-          borderRadius: '10px',
-          border: '1px dashed #444',
-          zIndex: '100',
-          width: '85%',
-          maxWidth: '310px',
-          boxSizing: 'border-box',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.6)'
-        }
-      }, [
-        makeElement('div', { style: { fontSize: '18px', fontWeight: 'bold', color: '#00e676', letterSpacing: '0.5px' } }, 'Touch Controller'),
-        makeElement('div', { style: { fontSize: '12px', color: '#888', lineHeight: '1.4', margin: '4px 0 10px' } }, 'Scan the QR code displayed in accuCad to pair instantly, or enter the matching Room Code below.'),
-        makeElement('div', { id: 'p2p-welcome-pairing-status', style: { fontSize: '11px', color: '#ffa726', fontWeight: 'bold', background: 'rgba(255,167,38,0.08)', padding: '6px 12px', borderRadius: '4px', border: '1px solid rgba(255,167,38,0.2)' } }, 'Awaiting Host Synchronization...')
-      ]);
+        this.connectionWelcome = makeElement('div', {
+          id: 'p2p-connection-welcome-card',
+          style: {
+            position: 'absolute',
+            top: '55%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            textAlign: 'center',
+            color: '#e0e0e0',
+            fontFamily: 'sans-serif',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '12px',
+            padding: '24px',
+            background: 'rgba(25, 25, 25, 0.95)',
+            borderRadius: '10px',
+            border: '1px dashed #444',
+            zIndex: '100',
+            width: '85%',
+            maxWidth: '310px',
+            boxSizing: 'border-box',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.6)'
+          }
+        }, [
+          makeElement('div', { style: { fontSize: '18px', fontWeight: 'bold', color: '#00e676', letterSpacing: '0.5px' } }, 'Touch Controller'),
+          makeElement('div', { style: { fontSize: '12px', color: '#888', lineHeight: '1.4', margin: '4px 0 10px' } }, 'Scan the QR code displayed in accuCad to pair instantly, or enter the matching Room Code below.'),
+          makeElement('div', { id: 'p2p-welcome-pairing-status', style: { fontSize: '11px', color: '#ffa726', fontWeight: 'bold', background: 'rgba(255,167,38,0.08)', padding: '6px 12px', borderRadius: '4px', border: '1px solid rgba(255,167,38,0.2)' } }, 'Awaiting Host Synchronization...')
+        ]);
 
-      this.rootElement.appendChild(this.connectionWelcome);
-      this.rootElement.appendChild(this.trackpadControls);
-      this.rootElement.appendChild(this.trackpadView);
+        this.rootElement.appendChild(this.connectionWelcome);
+        this.rootElement.appendChild(this.trackpadControls);
+        this.rootElement.appendChild(this.trackpadView);
 
-      // Expandable connection panel
-      this.p2pPanel = makeElement('div', { className: 'p2p-panel-card' });
+        this.p2pPanel = makeElement('div', { className: 'p2p-panel-card' });
 
-      this.p2pTriggerBtn = makeElement('button', {
-        style: {
-          position: 'absolute',
-          top: '0',
-          left: '0',
-          width: '100%',
-          height: '100%',
-          border: 'none',
-          background: 'transparent',
-          color: '#00e676',
-          fontFamily: 'monospace',
-          fontSize: '11px',
-          fontWeight: 'bold',
-          cursor: 'pointer',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: '510'
-        },
-        onclick: (e) => {
-          e.stopPropagation();
-          this.setPanelExpanded(!this.p2pExpanded);
-        }
-      }, 'P2P');
+        this.p2pTriggerBtn = makeElement('button', {
+          style: {
+            position: 'absolute',
+            top: '0',
+            left: '0',
+            width: '100%',
+            height: '100%',
+            border: 'none',
+            background: 'transparent',
+            color: '#00e676',
+            fontFamily: 'monospace',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: '510'
+          },
+          onclick: (e) => {
+            e.stopPropagation();
+            this.setPanelExpanded(!this.p2pExpanded);
+          }
+        }, 'P2P');
 
-      this.p2pCloseBtn = makeElement('button', {
-        style: {
-          position: 'absolute',
-          top: '6px',
-          right: '6px',
-          width: '24px',
-          height: '24px',
-          border: 'none',
-          background: 'transparent',
-          color: '#e53935',
-          fontFamily: 'monospace',
-          fontSize: '16px',
-          fontWeight: 'bold',
-          cursor: 'pointer',
-          display: 'none',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: '520'
-        },
-        onclick: (e) => {
-          e.stopPropagation();
-          this.setPanelExpanded(false);
-        }
-      }, '✕');
+        this.p2pCloseBtn = makeElement('button', {
+          style: {
+            position: 'absolute',
+            top: '6px',
+            right: '6px',
+            width: '24px',
+            height: '24px',
+            border: 'none',
+            background: 'transparent',
+            color: '#e53935',
+            fontFamily: 'monospace',
+            fontSize: '16px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'none',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: '520'
+          },
+          onclick: (e) => {
+            e.stopPropagation();
+            this.setPanelExpanded(false);
+          }
+        }, '✕');
 
-      this.p2pPanelContents = makeElement('div', {
-        style: { display: 'none', marginTop: '30px', flexDirection: 'column', gap: '8px' }
-      });
+        this.p2pPanelContents = makeElement('div', {
+          style: { display: 'none', marginTop: '30px', flexDirection: 'column', gap: '8px' }
+        });
 
-      const header = makeElement('div', {
-        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }
-      });
-      const title = makeElement('span', { style: { fontWeight: 'bold', color: '#00e676', fontSize: '11px' } }, 'P2P Link');
-      header.appendChild(title);
-      header.appendChild(statusLabel);
+        const header = makeElement('div', {
+          style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }
+        });
+        const title = makeElement('span', { style: { fontWeight: 'bold', color: '#00e676', fontSize: '11px' } }, 'P2P Link');
+        header.appendChild(title);
+        header.appendChild(statusLabel);
 
-      const syncRow = makeElement('div', { style: { display: 'flex', gap: '6px' } });
-      const roomInput = makeElement('input', {
-        placeholder: 'Code',
-        value: localStorage.getItem('p2p-client-room') || '7777',
-        style: {
-          width: '60px',
-          padding: '4px',
-          background: '#1a1a1a',
-          border: '1px solid #444',
-          color: '#fff',
-          borderRadius: '4px',
-          textAlign: 'center',
-          fontSize: '11px'
-        }
-      });
-      const connectBtn = makeElement('button', {
-        style: {
-          flex: '1',
-          padding: '4px',
-          border: 'none',
-          borderRadius: '4px',
-          fontWeight: 'bold',
-          cursor: 'pointer',
-          fontSize: '11px',
-          transition: 'all 0.15s'
-        }
-      });
-      this.connectBtn = connectBtn;
-      this._updateButtonState(false);
+        const syncRow = makeElement('div', { style: { display: 'flex', gap: '6px' } });
+        const roomInput = makeElement('input', {
+          placeholder: 'Code',
+          value: localStorage.getItem('p2p-client-room') || '7777',
+          style: {
+            width: '60px',
+            padding: '4px',
+            background: '#1a1a1a',
+            border: '1px solid #444',
+            color: '#fff',
+            borderRadius: '4px',
+            textAlign: 'center',
+            fontSize: '11px'
+          }
+        });
+        const connectBtn = makeElement('button', {
+          style: {
+            flex: '1',
+            padding: '4px',
+            border: 'none',
+            borderRadius: '4px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            fontSize: '11px',
+            transition: 'all 0.15s'
+          }
+        });
+        this.connectBtn = connectBtn;
+        this._updateButtonState(false);
 
-      syncRow.appendChild(roomInput);
-      syncRow.appendChild(connectBtn);
+        syncRow.appendChild(roomInput);
+        syncRow.appendChild(connectBtn);
 
-      const actionRow = makeElement('div', { style: { display: 'flex', gap: '6px' } });
+        const actionRow = makeElement('div', { style: { display: 'flex', gap: '6px' } });
 
-      const reloadBtn = makeElement('button', {
-        style: {
-          flex: '1',
-          padding: '4px',
-          background: '#333',
-          color: '#ccc',
-          border: '1px solid #444',
-          borderRadius: '4px',
-          fontSize: '10px',
-          fontWeight: 'bold',
-          cursor: 'pointer'
-        }
-      }, 'Reload App');
+        const reloadBtn = makeElement('button', {
+          style: {
+            flex: '1',
+            padding: '4px',
+            background: '#333',
+            color: '#ccc',
+            border: '1px solid #444',
+            borderRadius: '4px',
+            fontSize: '10px',
+            fontWeight: 'bold',
+            cursor: 'pointer'
+          }
+        }, 'Reload App');
 
-      const docsBtn = makeElement('button', {
-        style: {
-          flex: '1',
-          padding: '4px',
-          background: '#1e1430',
-          color: '#c084fc',
-          border: '1px solid #8b5cf6',
-          borderRadius: '4px',
-          fontSize: '10px',
-          fontWeight: 'bold',
-          cursor: 'pointer'
-        },
-        onclick: () => {
-          window.open('docs.html', '_blank');
-        }
-      }, 'Docs 📖');
+        const docsBtn = makeElement('button', {
+          style: {
+            flex: '1',
+            padding: '4px',
+            background: '#1e1430',
+            color: '#c084fc',
+            border: '1px solid #8b5cf6',
+            borderRadius: '4px',
+            fontSize: '10px',
+            fontWeight: 'bold',
+            cursor: 'pointer'
+          },
+          onclick: () => {
+            window.open('docs.html', '_blank');
+          }
+        }, 'Docs 📖');
 
-      actionRow.appendChild(reloadBtn);
-      actionRow.appendChild(docsBtn);
+        actionRow.appendChild(reloadBtn);
+        actionRow.appendChild(docsBtn);
 
-      this.p2pPanelContents.appendChild(header);
-      this.p2pPanelContents.appendChild(syncRow);
-      this.p2pPanelContents.appendChild(actionRow);
+        this.p2pPanelContents.appendChild(header);
+        this.p2pPanelContents.appendChild(syncRow);
+        this.p2pPanelContents.appendChild(actionRow);
 
-      this.debugLog = makeElement('div', {
-        style: {
-          background: 'rgba(10, 10, 10, 0.9)',
-          padding: '6px',
-          overflowY: 'scroll',
-          fontFamily: 'monospace',
-          fontSize: '9px',
-          color: '#00e676',
-          boxSizing: 'border-box',
-          display: 'none'
-        }
-      });
+        this.debugLog = makeElement('div', {
+          style: {
+            background: 'rgba(10, 10, 10, 0.9)',
+            padding: '6px',
+            overflowY: 'scroll',
+            fontFamily: 'monospace',
+            fontSize: '9px',
+            color: '#00e676',
+            boxSizing: 'border-box',
+            display: 'none'
+          }
+        });
 
-      this.p2pPanel.appendChild(this.p2pTriggerBtn);
-      this.p2pPanel.appendChild(this.p2pCloseBtn);
-      this.p2pPanel.appendChild(this.p2pPanelContents);
-      this.p2pPanel.appendChild(this.debugLog);
+        this.p2pPanel.appendChild(this.p2pTriggerBtn);
+        this.p2pPanel.appendChild(this.p2pCloseBtn);
+        this.p2pPanel.appendChild(this.p2pPanelContents);
+        this.p2pPanel.appendChild(this.debugLog);
 
-      this.rootElement.appendChild(this.p2pPanel);
+        this.rootElement.appendChild(this.p2pPanel);
 
-      const fullscreenBtn = makeElement('div', {
-        style: {
-          position: 'absolute',
-          top: '12px',
-          right: '12px',
-          width: '36px',
-          height: '36px',
-          background: 'rgba(25,25,25,0.85)',
-          border: '1.5px solid #333',
-          borderRadius: '50%',
-          color: '#00e676',
-          fontSize: '18px',
-          textAlign: 'center',
-          lineHeight: '34px',
-          zIndex: '300',
-          cursor: 'pointer',
-          userSelect: 'none',
-          boxShadow: '0 2px 10px rgba(0,0,0,0.4)',
-          boxSizing: 'border-box'
-        }
-      }, '⛶');
+        const fullscreenBtn = makeElement('div', {
+          style: {
+            position: 'absolute',
+            top: '12px',
+            right: '12px',
+            width: '36px',
+            height: '36px',
+            background: 'rgba(25,25,25,0.85)',
+            border: '1.5px solid #333',
+            borderRadius: '50%',
+            color: '#00e676',
+            fontSize: '18px',
+            textAlign: 'center',
+            lineHeight: '34px',
+            zIndex: '300',
+            cursor: 'pointer',
+            userSelect: 'none',
+            boxShadow: '0 2px 10px rgba(0,0,0,0.4)',
+            boxSizing: 'border-box'
+          }
+        }, '⛶');
 
-      fullscreenBtn.onclick = () => {
-        if (!document.fullscreenElement) {
-          document.documentElement.requestFullscreen()
-            .then(() => { fullscreenBtn.textContent = '✕'; })
-            .catch((err) => { console.warn("Fullscreen failed:", err); });
-        } else {
-          document.exitFullscreen();
-          fullscreenBtn.textContent = '⛶';
-        }
-      };
+        fullscreenBtn.onclick = () => {
+          if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen()
+              .then(() => { fullscreenBtn.textContent = '✕'; })
+              .catch((err) => { console.warn("Fullscreen failed:", err); });
+          } else {
+            document.exitFullscreen();
+            fullscreenBtn.textContent = '⛶';
+          }
+        };
 
-      this.rootElement.appendChild(fullscreenBtn);
-      parentElement.appendChild(this.rootElement);
+        this.rootElement.appendChild(fullscreenBtn);
+        parentElement.appendChild(this.rootElement);
 
-      this.p2pExpanded = false;
-      this.setPanelExpanded(false);
+        this.p2pExpanded = false;
+        this.setPanelExpanded(false);
 
-      connectBtn.onclick = () => {
-        if (this.peerConnection || this.clientPollInterval) {
-          this._cleanupConnection();
-          statusLabel.textContent = 'Offline';
-          statusLabel.style.color = '#888';
-        } else {
-          const code = roomInput.value.trim();
-          if (!code) return;
-          localStorage.setItem('p2p-client-room', code);
-          this._startWirelessClient(code, statusLabel);
-        }
-      };
+        connectBtn.onclick = () => {
+          if (this.peerConnection || this.clientPollInterval) {
+            this._cleanupConnection();
+            this._updateButtonState(false);
+            statusLabel.textContent = 'Offline';
+            statusLabel.style.color = '#888';
+          } else {
+            const code = roomInput.value.trim();
+            if (!code) return;
+            localStorage.setItem('p2p-client-room', code);
+            this._startWirelessClient(code, statusLabel);
+          }
+        };
 
-      reloadBtn.onclick = () => {
-        const url = new URL(window.location.href);
-        url.searchParams.set('t', Date.now().toString());
-        window.location.replace(url.toString());
-      };
-    }
-  _applyModeChange() {
-      const modes = ['rotate', 'pan', 'sliders'];
-      modes.forEach((m) => {
-        const active = m === this.currentMode;
-        if (this.modeButtons[m]) {
-          this.modeButtons[m].style.background = active ? '#00e676' : 'transparent';
-          this.modeButtons[m].style.color = active ? '#000' : '#888';
-        }
-      });
-
-      if (this.statusText) {
-        this.statusText.textContent = `Mode toggled: ${this.currentMode.toUpperCase()}`;
+        reloadBtn.onclick = () => {
+          const url = new URL(window.location.href);
+          url.searchParams.set('t', Date.now().toString());
+          window.location.replace(url.toString());
+        };
       }
+  _applyModeChange() {
+        const modes = ['rotate', 'pan', 'sliders'];
+        modes.forEach((m) => {
+          const active = m === this.currentMode;
+          if (this.modeButtons && this.modeButtons[m]) {
+            this.modeButtons[m].style.background = active ? '#00e676' : 'transparent';
+            this.modeButtons[m].style.color = active ? '#000' : '#888';
+          }
+        });
 
-      if (this.dataChannel && this.dataChannel.readyState === 'open') {
-        this.dataChannel.send(JSON.stringify({
+        if (this.statusText) {
+          this.statusText.textContent = `Mode toggled: ${this.currentMode.toUpperCase()}`;
+        }
+
+        this._sendPayload({
           type: 'modeChange',
           mode: this.currentMode
-        }));
+        });
       }
-    }
 
   _onViewTouchStart(e) {
-      e.preventDefault();
-      
-      this.viewVelocityX = 0;
-      this.viewVelocityY = 0;
-      this.viewVelocityZ = 0;
-      this._stopViewInertia();
-      this._stopViewInertiaZ();
+        e.preventDefault();
 
-      if (e.touches.length === 1) {
-        const now = Date.now();
-        const DOUBLE_TAP_THRESHOLD = 220;
-        const clientX = e.touches[0].clientX;
-        const clientY = e.touches[0].clientY;
-        const tapDist = Math.hypot(clientX - this.viewLastTapX, clientY - this.viewLastTapY);
+        this.viewVelocityX = 0;
+        this.viewVelocityY = 0;
+        this.viewVelocityZ = 0;
+        this._stopViewInertia();
+        this._stopViewInertiaZ();
 
-        if (this.viewLastTapTime && (now - this.viewLastTapTime < DOUBLE_TAP_THRESHOLD) && tapDist < 30) {
-          // Double Tap: Toggle modes dynamically using keys from handshake schema
-          if (this.appConfig && this.appConfig.leftTrackpad && this.appConfig.leftTrackpad.modes) {
-            const keys = Object.keys(this.appConfig.leftTrackpad.modes);
-            if (keys.length > 1) {
-              const currentIdx = keys.indexOf(this.viewMode);
-              const nextIdx = (currentIdx + 1) % keys.length;
-              this.viewMode = keys[nextIdx];
-              this.currentMode = this.viewMode;
-              this._updateTrackpadLabels();
-              
-              if (this.dataChannel && this.dataChannel.readyState === 'open') {
-                this.dataChannel.send(JSON.stringify({
+        if (e.touches.length === 1) {
+          const now = Date.now();
+          const DOUBLE_TAP_THRESHOLD = 220;
+          const clientX = e.touches[0].clientX;
+          const clientY = e.touches[0].clientY;
+          const tapDist = Math.hypot(clientX - this.viewLastTapX, clientY - this.viewLastTapY);
+
+          if (this.viewLastTapTime && (now - this.viewLastTapTime < DOUBLE_TAP_THRESHOLD) && tapDist < 30) {
+            if (this.appConfig && this.appConfig.leftTrackpad && this.appConfig.leftTrackpad.modes) {
+              const keys = Object.keys(this.appConfig.leftTrackpad.modes);
+              if (keys.length > 1) {
+                const currentIdx = keys.indexOf(this.viewMode);
+                const nextIdx = (currentIdx + 1) % keys.length;
+                this.viewMode = keys[nextIdx];
+                this.currentMode = this.viewMode;
+                this._updateTrackpadLabels();
+
+                this._sendPayload({
                   type: 'modeChange',
                   mode: this.viewMode
-                }));
+                });
               }
+            } else {
+              this.viewMode = this.viewMode === 'rotate' ? 'pan' : 'rotate';
+              this.currentMode = this.viewMode;
+              this._updateTrackpadLabels();
+              this._sendPayload({
+                type: 'modeChange',
+                mode: this.viewMode
+              });
             }
-          } else {
-            // Default fallback
-            this.viewMode = this.viewMode === 'rotate' ? 'pan' : 'rotate';
-            this.currentMode = this.viewMode;
-            this._updateTrackpadLabels();
+
+            this.viewLastTapTime = 0;
+            this.viewDragging = false;
+            this.viewWasDoubleTap = true;
+            return;
           }
-          
-          this.viewLastTapTime = 0;
-          this.viewDragging = false;
-          return;
-        }
-        this.viewLastTapTime = now;
-        this.viewLastTapX = clientX;
-        this.viewLastTapY = clientY;
+          this.viewWasDoubleTap = false;
+          this.viewLastTapTime = now;
+          this.viewLastTapX = clientX;
+          this.viewLastTapY = clientY;
 
-        this.viewDragging = true;
-        this.viewLastX = clientX;
-        this.viewLastY = clientY;
-        
-        this.viewPinching = false;
-        this.viewThreeFingerDragging = false;
-        this.viewFourFingerDragging = false;
+          this.viewDragging = true;
+          this.viewLastX = clientX;
+          this.viewLastY = clientY;
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this.viewPinching = false;
+          this.viewThreeFingerDragging = false;
+          this.viewFourFingerDragging = false;
+
+          this._sendPayload({
             type: 'dragStart',
             mode: this.viewMode
-          }));
+          });
+        } else if (e.touches.length === 2) {
+          this.viewDragging = false;
+          this.viewPinching = true;
+          this.viewThreeFingerDragging = false;
+          this.viewFourFingerDragging = false;
+          this.viewLastPinchDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+        } else if (e.touches.length === 3) {
+          this.viewDragging = false;
+          this.viewPinching = false;
+          this.viewThreeFingerDragging = true;
+          this.viewFourFingerDragging = false;
+          this.viewLastThreeFingerY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY) / 3;
+        } else if (e.touches.length === 4) {
+          this.viewDragging = false;
+          this.viewPinching = false;
+          this.viewThreeFingerDragging = false;
+          this.viewFourFingerDragging = true;
+          this.viewLastFourFingerY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY + e.touches[3].clientY) / 4;
         }
-      } else if (e.touches.length === 2) {
-        this.viewDragging = false;
-        this.viewPinching = true;
-        this.viewThreeFingerDragging = false;
-        this.viewFourFingerDragging = false;
-        this.viewLastPinchDist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY
-        );
-      } else if (e.touches.length === 3) {
-        this.viewDragging = false;
-        this.viewPinching = false;
-        this.viewThreeFingerDragging = true;
-        this.viewFourFingerDragging = false;
-        this.viewLastThreeFingerY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY) / 3;
-      } else if (e.touches.length === 4) {
-        this.viewDragging = false;
-        this.viewPinching = false;
-        this.viewThreeFingerDragging = false;
-        this.viewFourFingerDragging = true;
-        this.viewLastFourFingerY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY + e.touches[3].clientY) / 4;
       }
-    }
 
   _onViewTouchMove(e) {
-      e.preventDefault();
-      if (e.touches.length === 1 && this.viewDragging) {
-        const touch = e.touches[0];
-        const dx = (touch.clientX - this.viewLastX) * 1.5;
-        const dy = (touch.clientY - this.viewLastY) * 1.5;
-        this.viewLastX = touch.clientX;
-        this.viewLastY = touch.clientY;
+        e.preventDefault();
+        if (e.touches.length === 1 && this.viewDragging) {
+          const touch = e.touches[0];
+          const dx = (touch.clientX - this.viewLastX) * 1.5;
+          const dy = (touch.clientY - this.viewLastY) * 1.5;
+          this.viewLastX = touch.clientX;
+          this.viewLastY = touch.clientY;
 
-        const decay = 0.7;
-        this.viewVelocityX = this.viewVelocityX * (1 - decay) + dx * decay;
-        this.viewVelocityY = this.viewVelocityY * (1 - decay) + dy * decay;
+          const decay = 0.7;
+          this.viewVelocityX = this.viewVelocityX * (1 - decay) + dx * decay;
+          this.viewVelocityY = this.viewVelocityY * (1 - decay) + dy * decay;
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this._sendPayload({
             type: 'drag',
             dx: dx,
             dy: dy,
             mode: this.viewMode
-          }));
-        }
-      } else if (e.touches.length === 2 && this.viewPinching) {
-        const dist = Math.hypot(
-          e.touches[0].clientX - e.touches[1].clientX,
-          e.touches[0].clientY - e.touches[1].clientY
-        );
-        if (this.viewLastPinchDist > 0) {
-          const ratio = dist / this.viewLastPinchDist;
-          if (this.dataChannel && this.dataChannel.readyState === 'open') {
-            this.dataChannel.send(JSON.stringify({
+          });
+        } else if (e.touches.length === 2 && this.viewPinching) {
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          if (this.viewLastPinchDist > 0) {
+            const ratio = dist / this.viewLastPinchDist;
+            this._sendPayload({
               type: 'zoom',
               ratio: ratio
-            }));
+            });
           }
-        }
-        this.viewLastPinchDist = dist;
-      } else if (e.touches.length === 3 && this.viewThreeFingerDragging) {
-        const currentY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY) / 3;
-        const dy = currentY - this.viewLastThreeFingerY;
-        this.viewLastThreeFingerY = currentY;
+          this.viewLastPinchDist = dist;
+        } else if (e.touches.length === 3 && this.viewThreeFingerDragging) {
+          const currentY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY) / 3;
+          const dy = currentY - this.viewLastThreeFingerY;
+          this.viewLastThreeFingerY = currentY;
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this._sendPayload({
             type: 'perspective',
             dy: dy
-          }));
-        }
-      } else if (e.touches.length === 4 && this.viewFourFingerDragging) {
-        const currentY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY + e.touches[3].clientY) / 4;
-        const dy = currentY - this.viewLastFourFingerY;
-        this.viewLastFourFingerY = currentY;
+          });
+        } else if (e.touches.length === 4 && this.viewFourFingerDragging) {
+          const currentY = (e.touches[0].clientY + e.touches[1].clientY + e.touches[2].clientY + e.touches[3].clientY) / 4;
+          const dy = currentY - this.viewLastFourFingerY;
+          this.viewLastFourFingerY = currentY;
 
-        const decay = 0.7;
-        this.viewVelocityZ = this.viewVelocityZ * (1 - decay) + dy * decay;
+          const decay = 0.7;
+          this.viewVelocityZ = this.viewVelocityZ * (1 - decay) + dy * decay;
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this._sendPayload({
             type: 'accudrawZ',
             dy: dy
-          }));
+          });
         }
       }
-    }
 
   _onViewTouchEnd(e) {
-      e.preventDefault();
-      
-      const wasFourFinger = this.viewFourFingerDragging;
-
-      this.viewDragging = false;
-      this.viewPinching = false;
-      this.viewThreeFingerDragging = false;
-      this.viewFourFingerDragging = false;
-      this.viewLastPinchDist = 0;
-
-      if (wasFourFinger && Math.abs(this.viewVelocityZ) > 0.5) {
-        this._startViewInertiaZ();
-      } else if (Math.hypot(this.viewVelocityX, this.viewVelocityY) > 0.5) {
-        this._startViewInertia();
-      } else {
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
-            type: 'dragEnd',
-            mode: this.viewMode
-          }));
-        }
-      }
-    }
-
-  _onCtrlTouchStart(e) {
-      e.preventDefault();
-      if (e.touches.length === 1) {
-        const now = Date.now();
-        const DOUBLE_TAP_THRESHOLD = 220;
-        const clientX = e.touches[0].clientX;
-        const clientY = e.touches[0].clientY;
-        const tapDist = Math.hypot(clientX - this.ctrlLastTapX, clientY - this.ctrlLastTapY);
-
-        const wasRecentlyAdjusting = (now - this.ctrlLastAdjustmentTime < 600);
-
-        if (this.ctrlLastTapTime && (now - this.ctrlLastTapTime < DOUBLE_TAP_THRESHOLD) && tapDist < 30 && !wasRecentlyAdjusting) {
-          // Double Tap: Toggle modes dynamically using keys from handshake schema
-          if (this.appConfig && this.appConfig.rightTrackpad && this.appConfig.rightTrackpad.modes) {
-            const keys = Object.keys(this.appConfig.rightTrackpad.modes);
-            if (keys.length > 1) {
-              const currentIdx = keys.indexOf(this.controlMode);
-              const nextIdx = (currentIdx + 1) % keys.length;
-              this.controlMode = keys[nextIdx];
-              this.currentMode = this.controlMode;
-              this._updateTrackpadLabels();
-              
-              if (this.dataChannel && this.dataChannel.readyState === 'open') {
-                this.dataChannel.send(JSON.stringify({
-                  type: 'modeChange',
-                  mode: this.controlMode
-                }));
-              }
-            }
-          } else {
-            // Default fallback
-            this.controlMode = this.controlMode === 'sliders' ? 'tool' : 'sliders';
-            this.currentMode = this.controlMode;
-            this._updateTrackpadLabels();
-          }
-
-          this.ctrlLastTapTime = 0;
-          this.ctrlDragging = false;
+        e.preventDefault();
+        if (this.viewWasDoubleTap) {
+          this.viewWasDoubleTap = false;
           return;
         }
-        this.ctrlLastTapTime = now;
-        this.ctrlLastTapX = clientX;
-        this.ctrlLastTapY = clientY;
 
-        this.ctrlDragging = true;
-        this.ctrlLastX = clientX;
-        this.ctrlLastY = clientY;
+        const wasFourFinger = this.viewFourFingerDragging;
 
-        this.ctrlTouchStartX = clientX;
-        this.ctrlTouchStartY = clientY;
-        this.ctrlTouchStartTime = now;
-        this.ctrlGestureLock = null;
+        this.viewDragging = false;
+        this.viewPinching = false;
+        this.viewThreeFingerDragging = false;
+        this.viewFourFingerDragging = false;
+        this.viewLastPinchDist = 0;
 
-        if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
-          if (this.dataChannel && this.dataChannel.readyState === 'open') {
-            this.dataChannel.send(JSON.stringify({
+        if (wasFourFinger && Math.abs(this.viewVelocityZ) > 0.5) {
+          this._startViewInertiaZ();
+        } else if (Math.hypot(this.viewVelocityX, this.viewVelocityY) > 0.5) {
+          this._startViewInertia();
+        } else {
+          this._sendPayload({
+            type: 'dragEnd',
+            mode: this.viewMode
+          });
+        }
+      }
+
+  _onCtrlTouchStart(e) {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+          const now = Date.now();
+          const DOUBLE_TAP_THRESHOLD = 220;
+          const clientX = e.touches[0].clientX;
+          const clientY = e.touches[0].clientY;
+          const tapDist = Math.hypot(clientX - this.ctrlLastTapX, clientY - this.ctrlLastTapY);
+
+          const wasRecentlyAdjusting = (now - this.ctrlLastAdjustmentTime < 600);
+
+          if (this.ctrlLastTapTime && (now - this.ctrlLastTapTime < DOUBLE_TAP_THRESHOLD) && tapDist < 30 && !wasRecentlyAdjusting) {
+            if (this.appConfig && this.appConfig.rightTrackpad && this.appConfig.rightTrackpad.modes) {
+              const keys = Object.keys(this.appConfig.rightTrackpad.modes);
+              if (keys.length > 1) {
+                const currentIdx = keys.indexOf(this.controlMode);
+                const nextIdx = (currentIdx + 1) % keys.length;
+                this.controlMode = keys[nextIdx];
+                this.currentMode = this.controlMode;
+                this._updateTrackpadLabels();
+
+                this._sendPayload({
+                  type: 'modeChange',
+                  mode: this.controlMode
+                });
+              }
+            } else {
+              this.controlMode = this.controlMode === 'sliders' ? 'tool' : 'sliders';
+              this.currentMode = this.controlMode;
+              this._updateTrackpadLabels();
+              this._sendPayload({
+                type: 'modeChange',
+                mode: this.controlMode
+              });
+            }
+
+            this.ctrlLastTapTime = 0;
+            this.ctrlDragging = false;
+            this.ctrlWasDoubleTap = true;
+            return;
+          }
+          this.ctrlWasDoubleTap = false;
+          this.ctrlLastTapTime = now;
+          this.ctrlLastTapX = clientX;
+          this.ctrlLastTapY = clientY;
+
+          this.ctrlDragging = true;
+          this.ctrlLastX = clientX;
+          this.ctrlLastY = clientY;
+
+          this.ctrlTouchStartX = clientX;
+          this.ctrlTouchStartY = clientY;
+          this.ctrlTouchStartTime = now;
+          this.ctrlGestureLock = null;
+
+          if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
+            this._sendPayload({
               type: 'sliderDragStart',
               mode: this.controlMode
-            }));
-          }
-        } else if (this.controlMode === 'paint') {
-          if (this.dataChannel && this.dataChannel.readyState === 'open') {
-            this.dataChannel.send(JSON.stringify({
+            });
+          } else if (this.controlMode === 'paint') {
+            this._sendPayload({
               type: 'dragStart',
               mode: 'paint'
-            }));
+            });
           }
         }
       }
-    }
 
   _onCtrlTouchMove(e) {
-      e.preventDefault();
-      if (e.touches.length === 1 && this.ctrlDragging) {
-        const touch = e.touches[0];
-        
-        if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
-          const totalDx = touch.clientX - this.ctrlTouchStartX;
-          const totalDy = touch.clientY - this.ctrlTouchStartY;
+        e.preventDefault();
+        if (e.touches.length === 1 && this.ctrlDragging) {
+          const touch = e.touches[0];
 
-          if (this.ctrlGestureLock === null) {
-            const threshold = 10;
-            if (Math.hypot(totalDx, totalDy) > threshold) {
-              if (Math.abs(totalDy) > Math.abs(totalDx)) {
-                this.ctrlGestureLock = 'vertical';
-                this.ctrlLastY = touch.clientY;
-              } else {
-                this.ctrlGestureLock = 'horizontal';
-                this.ctrlGestureStartX = touch.clientX;
-                if (this.dataChannel && this.dataChannel.readyState === 'open') {
-                  this.dataChannel.send(JSON.stringify({
+          if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
+            const totalDx = touch.clientX - this.ctrlTouchStartX;
+            const totalDy = touch.clientY - this.ctrlTouchStartY;
+
+            if (this.ctrlGestureLock === null) {
+              const threshold = 10;
+              if (Math.hypot(totalDx, totalDy) > threshold) {
+                if (Math.abs(totalDy) > Math.abs(totalDx)) {
+                  this.ctrlGestureLock = 'vertical';
+                  this.ctrlLastY = touch.clientY;
+                } else {
+                  this.ctrlGestureLock = 'horizontal';
+                  this.ctrlGestureStartX = touch.clientX;
+                  this._sendPayload({
                     type: 'sliderAdjustStart'
-                  }));
+                  });
                 }
               }
-            }
-          } else {
-            if (this.ctrlGestureLock === 'vertical') {
-              // Send the continuous relative movement from the starting finger touchdown point smoothly.
-              // (No more discrete resetting steps or grid thresholds on the mobile client side!)
-              const continuousDy = touch.clientY - this.ctrlTouchStartY;
-              
-              if (this.dataChannel && this.dataChannel.readyState === 'open') {
-                this.dataChannel.send(JSON.stringify({
+            } else {
+              if (this.ctrlGestureLock === 'vertical') {
+                const continuousDy = touch.clientY - this.ctrlTouchStartY;
+                this._sendPayload({
                   type: 'sliderDragMove',
                   dy: continuousDy,
                   phoneHeight: this.trackpadControls.clientHeight || 300
-                }));
-              }
-            } else if (this.ctrlGestureLock === 'horizontal') {
-              const trackpadWidth = this.trackpadControls.clientWidth || 250;
-              const sensitivityFactor = 1.333;
-              const offsetRatio = ((touch.clientX - this.ctrlGestureStartX) / trackpadWidth) * sensitivityFactor;
+                });
+              } else if (this.ctrlGestureLock === 'horizontal') {
+                const trackpadWidth = this.trackpadControls.clientWidth || 250;
+                const sensitivityFactor = 1.333;
+                const offsetRatio = ((touch.clientX - this.ctrlGestureStartX) / trackpadWidth) * sensitivityFactor;
 
-              this.ctrlLastAdjustmentTime = Date.now();
+                this.ctrlLastAdjustmentTime = Date.now();
 
-              if (this.dataChannel && this.dataChannel.readyState === 'open') {
-                this.dataChannel.send(JSON.stringify({
+                this._sendPayload({
                   type: 'sliderAdjust',
                   ratio: offsetRatio
-                }));
+                });
               }
             }
-          }
-        } else if (this.controlMode === 'paint') {
-          const dx = touch.clientX - this.ctrlLastX;
-          const dy = touch.clientY - this.ctrlLastY;
-          this.ctrlLastX = touch.clientX;
-          this.ctrlLastY = touch.clientY;
+          } else if (this.controlMode === 'paint') {
+            const dx = touch.clientX - this.ctrlLastX;
+            const dy = touch.clientY - this.ctrlLastY;
+            this.ctrlLastX = touch.clientX;
+            this.ctrlLastY = touch.clientY;
 
-          if (this.dataChannel && this.dataChannel.readyState === 'open') {
-            this.dataChannel.send(JSON.stringify({
+            this._sendPayload({
               type: 'drag',
               dx: dx,
               dy: dy,
               mode: 'paint'
-            }));
+            });
           }
         }
       }
-    }
 
   _onCtrlTouchEnd(e) {
-      e.preventDefault();
-      
-      const now = Date.now();
-      const duration = now - (this.ctrlTouchStartTime || 0);
-      const isTap = (this.ctrlGestureLock === null) && (duration < 250);
-
-      this.ctrlDragging = false;
-      this.ctrlGestureLock = null;
-
-      if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          if (isTap) {
-            this.dataChannel.send(JSON.stringify({
-              type: 'sliderTap'
-            }));
-          } else {
-            this.dataChannel.send(JSON.stringify({
-              type: 'sliderDragEnd'
-            }));
-          }
+        e.preventDefault();
+        if (this.ctrlWasDoubleTap) {
+          this.ctrlWasDoubleTap = false;
+          return;
         }
-      } else if (this.controlMode === 'paint') {
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+
+        const now = Date.now();
+        const duration = now - (this.ctrlTouchStartTime || 0);
+        const isTap = (this.ctrlGestureLock === null) && (duration < 250);
+
+        this.ctrlDragging = false;
+        this.ctrlGestureLock = null;
+
+        if (this.controlMode === 'sliders' || this.controlMode === 'tool') {
+          if (isTap) {
+            this._sendPayload({
+              type: 'sliderTap'
+            });
+          } else {
+            this._sendPayload({
+              type: 'sliderDragEnd'
+            });
+          }
+        } else if (this.controlMode === 'paint') {
+          this._sendPayload({
             type: 'dragEnd',
             mode: 'paint'
-          }));
+          });
         }
       }
-    }
-
   _updateTrackpadLabels() {
       let viewLabel = `VIEW: ${this.viewMode.toUpperCase()}`;
       let ctrlLabel = `CONTROLS: ${this.controlMode.toUpperCase()}`;
@@ -1457,43 +1432,37 @@ class TouchController {
     }
 
   _startViewInertia() {
-      this._stopViewInertia();
+        this._stopViewInertia();
 
-      const friction = 0.95; // Smooth deceleration (loses 5% velocity per frame)
-      let vx = this.viewVelocityX;
-      let vy = this.viewVelocityY;
+        const friction = 0.95;
+        let vx = this.viewVelocityX;
+        let vy = this.viewVelocityY;
 
-      const step = () => {
-        vx *= friction;
-        vy *= friction;
+        const step = () => {
+          vx *= friction;
+          vy *= friction;
 
-        // Halt simulation once velocity decays below threshold
-        if (Math.hypot(vx, vy) < 0.1) {
-          this.viewInertiaFrameId = null;
-          if (this.dataChannel && this.dataChannel.readyState === 'open') {
-            this.dataChannel.send(JSON.stringify({
+          if (Math.hypot(vx, vy) < 0.1) {
+            this.viewInertiaFrameId = null;
+            this._sendPayload({
               type: 'dragEnd',
               mode: this.viewMode
-            }));
+            });
+            return;
           }
-          return;
-        }
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this._sendPayload({
             type: 'drag',
             dx: vx,
             dy: vy,
             mode: this.viewMode
-          }));
-        }
+          });
+
+          this.viewInertiaFrameId = requestAnimationFrame(step);
+        };
 
         this.viewInertiaFrameId = requestAnimationFrame(step);
-      };
-
-      this.viewInertiaFrameId = requestAnimationFrame(step);
-    }
-
+      }
   _stopViewInertia() {
       if (this.viewInertiaFrameId) {
         cancelAnimationFrame(this.viewInertiaFrameId);
@@ -1530,36 +1499,52 @@ class TouchController {
     }
 
   _startViewInertiaZ() {
-      this._stopViewInertiaZ();
+        this._stopViewInertiaZ();
 
-      const friction = 0.95;
-      let vz = this.viewVelocityZ;
+        const friction = 0.95;
+        let vz = this.viewVelocityZ;
 
-      const step = () => {
-        vz *= friction;
+        const step = () => {
+          vz *= friction;
 
-        if (Math.abs(vz) < 0.1) {
-          this.viewInertiaZFrameId = null;
-          return;
-        }
+          if (Math.abs(vz) < 0.1) {
+            this.viewInertiaZFrameId = null;
+            return;
+          }
 
-        if (this.dataChannel && this.dataChannel.readyState === 'open') {
-          this.dataChannel.send(JSON.stringify({
+          this._sendPayload({
             type: 'accudrawZ',
             dy: vz
-          }));
-        }
+          });
+
+          this.viewInertiaZFrameId = requestAnimationFrame(step);
+        };
 
         this.viewInertiaZFrameId = requestAnimationFrame(step);
-      };
-
-      this.viewInertiaZFrameId = requestAnimationFrame(step);
-    }
-
+      }
   _stopViewInertiaZ() {
       if (this.viewInertiaZFrameId) {
         cancelAnimationFrame(this.viewInertiaZFrameId);
         this.viewInertiaZFrameId = null;
+      }
+    }
+
+  _isChannelOpen() {
+      return Boolean(
+        this.dataChannel &&
+        (this.dataChannel.open === true ||
+          this.dataChannel.readyState === 'open' ||
+          this.dataChannel.dataChannel?.readyState === 'open')
+      );
+    }
+
+  _sendPayload(payload) {
+      if (!this._isChannelOpen()) return false;
+      try {
+        this.dataChannel.send(JSON.stringify(payload));
+        return true;
+      } catch (e) {
+        return false;
       }
     }
 }
